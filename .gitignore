@@ -1,0 +1,15 @@
+bin/
+obj/
+*.db
+*.db-shm
+*.db-wal
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+TestResults/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars

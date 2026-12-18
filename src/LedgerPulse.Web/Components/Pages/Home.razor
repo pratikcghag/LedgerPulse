@@ -1,0 +1,302 @@
+﻿@page "/"
+@using System.Globalization
+@using LedgerPulse.Core.Domain
+@using LedgerPulse.Infrastructure.Services
+@inject ReconciliationService ReconService
+@inject OutboxDispatcher OutboxDispatcher
+
+<div class="lp-shell">
+    <header class="lp-header">
+        <div class="lp-brand">
+            <span class="lp-dot"></span>
+            <div>
+                <h1>LedgerPulse</h1>
+                <p>Fault-Tolerant Financial Reconciliation &amp; Transactional Outbox Engine (.NET 9 · Blazor · SQL Server · OpenTelemetry)</p>
+            </div>
+        </div>
+        <div class="lp-actions">
+            <button class="btn btn-primary" disabled="@_busy" @onclick="RunChaosBurstAsync">
+                @(_busy ? "Simulating..." : "Run Chaos Burst (+35 Invoices)")
+            </button>
+            <button class="btn btn-secondary" disabled="@_busy" @onclick="DrainOutboxAsync">
+                Drain Outbox
+            </button>
+            <button class="btn btn-ghost" disabled="@_busy" @onclick="ResetAsync">
+                Reset Ledger
+            </button>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(_bannerMessage))
+    {
+        <div class="lp-banner">@_bannerMessage</div>
+    }
+
+    @if (_summary is not null)
+    {
+        <section class="lp-kpis">
+            <div class="kpi-card">
+                <span class="kpi-label">Reconciliation Parity</span>
+                <span class="kpi-value @( _summary.ParityPercent >= 90 ? "text-ok" : "text-warn" )">@_summary.ParityPercent.ToString("0.0")%</span>
+                <span class="kpi-sub">@_summary.MatchedCount matched · @_summary.ResolvedCount resolved · @_summary.DiscrepancyCount open</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">Double-Entry Ledger</span>
+                <span class="kpi-value @( _summary.IsLedgerBalanced ? "text-ok" : "text-err" )">@(_summary.IsLedgerBalanced ? "BALANCED" : "IMBALANCED")</span>
+                <span class="kpi-sub">@_summary.TotalLedgerEntries postings · ERP @FmtUsd0(_summary.TotalErpVolume)</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">Idempotency Guard</span>
+                <span class="kpi-value text-accent">@_summary.DuplicatesBlocked</span>
+                <span class="kpi-sub">Duplicate webhooks safely blocked</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">Transactional Outbox</span>
+                <span class="kpi-value">@_summary.OutboxProcessed <span class="kpi-unit">ok</span></span>
+                <span class="kpi-sub">@_summary.OutboxPending pending · <strong class="@(_summary.OutboxDeadLettered > 0 ? "text-err" : "")">@_summary.OutboxDeadLettered DLQ</strong></span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">Net Cash Variance</span>
+                <span class="kpi-value @(_summary.TotalNetVariance == 0 ? "text-ok" : "text-warn")">@FmtUsd(_summary.TotalNetVariance)</span>
+                <span class="kpi-sub">Settled @FmtUsd0(_summary.TotalSettledVolume)</span>
+            </div>
+        </section>
+    }
+
+    <section class="lp-grid">
+        <div class="lp-panel">
+            <div class="panel-head">
+                <div>
+                    <h2>Reconciliation Queue</h2>
+                    <span class="panel-sub">Discrepancies sorted first by variance magnitude</span>
+                </div>
+                <div class="filter-pills">
+                    <button class="pill @(_filter == "all" ? "active" : "")" @onclick='() => _filter = "all"'>All (@_records.Count)</button>
+                    <button class="pill @(_filter == "open" ? "active" : "")" @onclick='() => _filter = "open"'>Open Issues (@_records.Count(IsOpen))</button>
+                    <button class="pill @(_filter == "matched" ? "active" : "")" @onclick='() => _filter = "matched"'>Matched (@_records.Count(r => r.Status == ReconciliationStatus.Matched))</button>
+                </div>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Invoice / Job</th>
+                            <th>Customer</th>
+                            <th class="num">ERP Amount</th>
+                            <th class="num">Settled</th>
+                            <th class="num">Variance</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rec in FilteredRecords.Take(14))
+                        {
+                            <tr>
+                                <td>
+                                    <div class="mono">@rec.InvoiceNumber</div>
+                                    <div class="muted">@rec.JobCode</div>
+                                </td>
+                                <td>
+                                    <div>@rec.CustomerName</div>
+                                    <div class="muted diag">@rec.Diagnosis</div>
+                                </td>
+                                <td class="num mono">@FmtUsd(rec.ErpAmount)</td>
+                                <td class="num mono">@FmtUsd(rec.SettledAmount)</td>
+                                <td class="num mono @(rec.Variance == 0 ? "text-ok" : "text-err")">@FmtUsd(rec.Variance)</td>
+                                <td><span class="badge @StatusBadgeClass(rec.Status)">@StatusLabel(rec.Status)</span></td>
+                                <td>
+                                    @if (IsOpen(rec))
+                                    {
+                                        <button class="btn-xs" disabled="@_busy" @onclick="() => ResolveAsync(rec.Id)">Resolve</button>
+                                    }
+                                    else if (rec.Status == ReconciliationStatus.ResolvedManually)
+                                    {
+                                        <span class="muted">Adjusted</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">—</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="lp-panel">
+            <div class="panel-head">
+                <div>
+                    <h2>Outbox &amp; Dead-Letter Queue</h2>
+                    <span class="panel-sub">ACID outbox dispatch with exponential backoff &amp; DLQ replay</span>
+                </div>
+            </div>
+
+            <div class="outbox-list">
+                @foreach (var msg in _outbox.Take(12))
+                {
+                    <div class="outbox-item @(msg.Status == OutboxStatus.DeadLettered ? "dlq" : "")">
+                        <div class="outbox-top">
+                            <span class="mono">@msg.EventType</span>
+                            <span class="badge @OutboxBadgeClass(msg.Status)">@msg.Status</span>
+                        </div>
+                        <div class="outbox-meta">
+                            <span class="mono">@msg.CorrelationId</span>
+                            <span>Attempts: @msg.Attempts/@msg.MaxAttempts · v@(msg.ConcurrencyVersion)</span>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(msg.LastError))
+                        {
+                            <div class="outbox-err">@msg.LastError</div>
+                        }
+                        @if (msg.Status == OutboxStatus.DeadLettered)
+                        {
+                            <button class="btn-xs btn-replay" disabled="@_busy" @onclick="() => ReplayDlqAsync(msg.Id)">
+                                Replay from DLQ
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </section>
+</div>
+
+@code {
+    private static readonly CultureInfo Usd = CultureInfo.GetCultureInfo("en-US");
+    private static string FmtUsd(decimal amount) => amount.ToString("C2", Usd);
+    private static string FmtUsd0(decimal amount) => amount.ToString("C0", Usd);
+
+    private DashboardSummary? _summary;
+    private List<ReconciliationRecord> _records = [];
+    private List<OutboxMessage> _outbox = [];
+    private string _filter = "all";
+    private bool _busy;
+    private string? _bannerMessage;
+
+    private IEnumerable<ReconciliationRecord> FilteredRecords => _filter switch
+    {
+        "open" => _records.Where(IsOpen),
+        "matched" => _records.Where(r => r.Status == ReconciliationStatus.Matched),
+        _ => _records
+    };
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _summary = await ReconService.GetDashboardSummaryAsync();
+        _records = await ReconService.GetReconciliationRecordsAsync();
+        _outbox = await ReconService.GetRecentOutboxMessagesAsync(25);
+    }
+
+    private async Task RunChaosBurstAsync()
+    {
+        _busy = true;
+        try
+        {
+            var report = await ReconService.RunChaosBurstAsync(invoiceCount: 35);
+            _bannerMessage = $"Chaos Burst (seed {report.Seed}) completed in {report.ElapsedMilliseconds}ms — " +
+                             $"{report.Accepted} accepted, {report.DuplicatesBlocked} duplicates blocked, " +
+                             $"{report.OutboxProcessed} outbox dispatched, {report.OutboxDeadLettered} DLQ, " +
+                             $"{report.DiscrepanciesDetected} open discrepancies.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DrainOutboxAsync()
+    {
+        _busy = true;
+        try
+        {
+            var res = await OutboxDispatcher.ProcessDueMessagesAsync(ignoreBackoffForSimulation: true, batchSize: 100);
+            _bannerMessage = $"Outbox drained: {res.Processed} processed, {res.Retried} retried, {res.DeadLettered} moved to DLQ.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ResolveAsync(Guid id)
+    {
+        _busy = true;
+        try
+        {
+            await ReconService.ResolveDiscrepancyAsync(id, "pratik.ghag", "Posted adjusting journal entry for gateway fee/timing variance.");
+            _bannerMessage = "Discrepancy resolved with auditable double-entry adjusting journal.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ReplayDlqAsync(Guid id)
+    {
+        _busy = true;
+        try
+        {
+            await OutboxDispatcher.ReplayDeadLetterAsync(id);
+            await OutboxDispatcher.ProcessDueMessagesAsync(ignoreBackoffForSimulation: true);
+            _bannerMessage = "Dead-letter message replayed and dispatched successfully.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ResetAsync()
+    {
+        _busy = true;
+        try
+        {
+            await ReconService.ResetAllDataAsync();
+            _bannerMessage = "Ledger reset. Click 'Run Chaos Burst' to inject a fresh enterprise event stream.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static bool IsOpen(ReconciliationRecord r) =>
+        r.Status is ReconciliationStatus.AmountMismatch or ReconciliationStatus.MissingInPayment or ReconciliationStatus.MissingInErp;
+
+    private static string StatusLabel(ReconciliationStatus s) => s switch
+    {
+        ReconciliationStatus.Matched => "Matched",
+        ReconciliationStatus.AmountMismatch => "Amount Mismatch",
+        ReconciliationStatus.MissingInPayment => "Missing Payment",
+        ReconciliationStatus.MissingInErp => "Orphan Payment",
+        ReconciliationStatus.ResolvedManually => "Resolved",
+        _ => s.ToString()
+    };
+
+    private static string StatusBadgeClass(ReconciliationStatus s) => s switch
+    {
+        ReconciliationStatus.Matched => "badge-ok",
+        ReconciliationStatus.ResolvedManually => "badge-info",
+        ReconciliationStatus.AmountMismatch => "badge-warn",
+        _ => "badge-err"
+    };
+
+    private static string OutboxBadgeClass(OutboxStatus s) => s switch
+    {
+        OutboxStatus.Processed => "badge-ok",
+        OutboxStatus.Pending => "badge-warn",
+        OutboxStatus.DeadLettered => "badge-err",
+        _ => ""
+    };
+}
