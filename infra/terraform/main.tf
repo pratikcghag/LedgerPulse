@@ -91,8 +91,9 @@ resource "azurerm_linux_web_app" "web" {
   }
 
   site_config {
-    always_on         = true
-    health_check_path = "/health"
+    always_on                         = true
+    health_check_path                 = "/health"
+    health_check_eviction_time_in_min = 5
 
     application_stack {
       dotnet_version = "9.0"
@@ -112,8 +113,9 @@ resource "azurerm_linux_web_app_slot" "staging" {
   tags           = local.tags
 
   site_config {
-    always_on         = true
-    health_check_path = "/health"
+    always_on                         = true
+    health_check_path                 = "/health"
+    health_check_eviction_time_in_min = 5
 
     application_stack {
       dotnet_version = "9.0"
