@@ -10,6 +10,6 @@ Financial ingestion endpoints must persist domain state (ERP invoices, payment s
 Persist an `OutboxMessage` row inside the **exact same ACID database transaction** as the domain entity and double-entry `LedgerEntry`. A dedicated background worker (`OutboxBackgroundWorker` + `OutboxDispatcher`) polls pending messages, increments an optimistic `ConcurrencyVersion` token, applies exponential backoff on transient failures, and moves poisoned messages to a **Dead-Letter Queue (DLQ)** after `MaxAttempts` with manual replay support.
 
 ## Consequences
-- **Guarantees:** At-least-once event delivery with zero lost events on process crashes.
+- **Delivery:** A committed event stays in the outbox until it is processed, so a crash does not lose it. A real broker call would make delivery at-least-once, so consumers must handle repeats. Delivery is simulated in this repository.
 - **Trade-off:** Downstream consumers must be idempotent (mitigated by `CorrelationId` + `IdempotencyKey`).
 - **Operational Visibility:** Stuck or poisoned messages are immediately visible and replayable from the Blazor Command Center.

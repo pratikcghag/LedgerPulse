@@ -117,7 +117,7 @@
                                     }
                                     else
                                     {
-                                        <span class="muted">—</span>
+                                        <span class="muted">-</span>
                                     }
                                 </td>
                             </tr>
@@ -198,7 +198,7 @@
         try
         {
             var report = await ReconService.RunChaosBurstAsync(invoiceCount: 35);
-            _bannerMessage = $"Chaos Burst (seed {report.Seed}) completed in {report.ElapsedMilliseconds}ms — " +
+            _bannerMessage = $"Chaos Burst (seed {report.Seed}) completed in {report.ElapsedMilliseconds}ms: " +
                              $"{report.Accepted} accepted, {report.DuplicatesBlocked} duplicates blocked, " +
                              $"{report.OutboxProcessed} outbox dispatched, {report.OutboxDeadLettered} DLQ, " +
                              $"{report.DiscrepanciesDetected} open discrepancies.";

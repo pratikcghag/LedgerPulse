@@ -67,7 +67,7 @@ public sealed class ChaosEventGenerator
 
                 if (roll < 22)
                 {
-                    // Duplicate retry with identical idempotency key — must be blocked
+                    // Duplicate retry with identical idempotency key, must be blocked
                     commands.Add(new ChaosCommand(payKey, null, settlement));
                 }
             }

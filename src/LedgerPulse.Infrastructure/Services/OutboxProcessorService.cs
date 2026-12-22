@@ -42,7 +42,8 @@ public sealed class OutboxDispatcher(LedgerDbContext db, LedgerMetrics metrics, 
             msg.Attempts++;
             msg.ConcurrencyVersion++;
 
-            // Simulate downstream broker failure modes for chaos validation
+            // Delivery is simulated here. A real implementation publishes the message to a broker
+            // at this point and treats an exception as a failure.
             var shouldFail = msg.SimulatePermanentFailure
                 || (msg.SimulateTransientFailure && msg.Attempts == 1);
 
@@ -50,7 +51,7 @@ public sealed class OutboxDispatcher(LedgerDbContext db, LedgerMetrics metrics, 
             {
                 msg.LastError = msg.SimulatePermanentFailure
                     ? "Downstream ERP webhook returned HTTP 422 Unprocessable Entity (permanent)."
-                    : "Downstream broker timeout (HTTP 503 transient) — scheduled exponential retry.";
+                    : "Downstream broker timeout (HTTP 503 transient), scheduled exponential retry.";
 
                 if (msg.Attempts >= msg.MaxAttempts)
                 {

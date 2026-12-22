@@ -4,9 +4,11 @@
 [![.NET 9](https://img.shields.io/badge/.NET-9.0-512BD4)](https://dotnet.microsoft.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 
-**Fault-tolerant financial reconciliation and transactional outbox engine** built with **.NET 9, Blazor Server, EF Core (SQL Server / SQLite), OpenTelemetry, xUnit, and Terraform for Azure**.
+**A reference implementation of invoice and payment reconciliation with a transactional outbox**, built with .NET 9, Blazor Server, EF Core (SQL Server or SQLite), OpenTelemetry and Terraform.
 
-Designed to demonstrate production-grade enterprise backend rigor: **penny-exact double-entry accounting, payload-hashed idempotency keys, ACID transactional outbox with exponential backoff & Dead-Letter Queue (DLQ) replay, and an interactive Chaos Simulator** that proves resilience under duplicate, out-of-order, and failing event streams.
+It shows how to post each event once, match invoices to settlements to the exact cent, and recover from duplicate, late and failing messages. A built-in generator creates those conditions so you can watch what happens.
+
+> **What is simulated:** the ERP, the payment gateways and the message broker. The outbox stores, retries, dead-letters and replays messages, but it does not send them anywhere. To use it for real, replace the simulated delivery in [`OutboxDispatcher`](src/LedgerPulse.Infrastructure/Services/OutboxProcessorService.cs) with a call to your broker.
 
 ![LedgerPulse Command Center](docs/screenshots/dashboard.png)
 
@@ -31,23 +33,23 @@ flowchart LR
 
 ---
 
-## Production Engineering Guarantees
+## How It Works
 
-| Guarantee | Implementation |
+| Goal | Implementation |
 | :--- | :--- |
-| **Zero Dual-Write Drift** | Domain entity, double-entry `LedgerEntry`, `IdempotencyRecord`, and `OutboxMessage` commit inside a single ACID transaction ([ADR 001](docs/adr/001-transactional-outbox.md)). |
+| **No dual writes** | Domain entity, double-entry `LedgerEntry`, `IdempotencyRecord`, and `OutboxMessage` commit inside a single ACID transaction ([ADR 001](docs/adr/001-transactional-outbox.md)). |
 | **Payload-Verified Idempotency** | Replayed `Idempotency-Key` headers with identical SHA-256 payload hashes return `200 OK` without double-posting; mutated payloads on a reused key return `409 Conflict` ([ADR 003](docs/adr/003-idempotency-and-concurrency.md)). |
 | **Penny-Exact Reconciliation** | Pure, zero-I/O `ReconciliationEngine` using `decimal(18,2)` classifies `Matched`, `AmountMismatch`, `MissingInPayment`, and `MissingInErp` deterministically ([ADR 002](docs/adr/002-deterministic-reconciliation.md)). |
 | **Auditable Discrepancy Resolution** | Resolving an open variance posts an append-only adjusting double-entry journal entry rather than mutating historical invoices. |
-| **Resilient Outbox & DLQ** | Optimistic concurrency (`ConcurrencyVersion`), exponential backoff on transient faults, automatic Dead-Letter Queue transition, and manual DLQ replay. |
+| **Outbox retries and dead letters** | Optimistic concurrency (`ConcurrencyVersion`), exponential backoff on transient faults, automatic Dead-Letter Queue transition, and manual DLQ replay. |
 | **Observability & Cloud IaC** | OpenTelemetry `ActivitySource` & `Meter` instrumentation, `/health` probe, Docker Compose with SQL Server 2022, and Terraform Azure IaC with zero-downtime staging slots. |
 
 ---
 
 ## Quickstart
 
-### 1. Run Locally in 5 Seconds (Zero External Dependencies)
-Uses SQLite by default and seeds an initial deterministic chaos burst on first startup:
+### 1. Run Locally
+Needs only the .NET SDK. Uses SQLite by default and seeds an initial deterministic chaos burst on first startup:
 
 ```bash
 dotnet run --project src/LedgerPulse.Web
@@ -89,10 +91,10 @@ Tests verify ACID ingestion, duplicate & mutated-payload idempotency, transient 
 - [ADR 001: Transactional Outbox Over Dual Writes](docs/adr/001-transactional-outbox.md)
 - [ADR 002: Deterministic Reconciliation & Penny-Exact Arithmetic](docs/adr/002-deterministic-reconciliation.md)
 - [ADR 003: Payload-Hashed Idempotency Keys & Optimistic Concurrency](docs/adr/003-idempotency-and-concurrency.md)
-- [Azure Terraform IaC](infra/terraform/main.tf) — Provisions Linux App Service (.NET 9) with a `staging` slot, Azure SQL Server & Database, Application Insights, and Log Analytics Workspace (validated in GitHub Actions CI).
+- [Azure Terraform IaC](infra/terraform/main.tf): provisions Linux App Service (.NET 9) with a `staging` slot, Azure SQL Server & Database, Application Insights, and Log Analytics Workspace (validated in GitHub Actions CI).
 
 ---
 
 ## Author
 
-Built by **[Pratik C. Ghag](https://www.linkedin.com/in/pratik-ghag/)** — Technical Lead · Enterprise .NET, Blazor, SQL Server & Azure.
+Built by **[Pratik C. Ghag](https://www.linkedin.com/in/pratik-ghag/)**, Technical Lead · Enterprise .NET, Blazor, SQL Server & Azure.
